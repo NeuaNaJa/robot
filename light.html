@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Light Control</title>
+<style>
+  :root { --bg:#12141a; --card:#1c1f29; --text:#e8eaf0; --muted:#8b90a0; --accent:#4f9dff; --ok:#3ecf8e; --bad:#ff5d5d; --on:#ffd84f; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 420px; margin: 0 auto; }
+  h1 { font-size:1.3rem; margin:8px 0 16px; }
+  .card { background:var(--card); border-radius:14px; padding:16px; margin-bottom:14px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--bad); margin-right:6px; }
+  .dot.on { background:var(--ok); }
+  button { background:var(--accent); color:#fff; border:0; border-radius:12px; padding:12px 16px; font-size:1rem; cursor:pointer; }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+  /* ปุ่มหลอดไฟ: เมื่อเปิดอยู่จะเปลี่ยนเป็นสีเหลือง */
+  .light { width:100%; height:80px; font-size:1.15rem; background:#2b3040; margin-bottom:12px; }
+  .light.on { background:var(--on); color:#2b2300; }
+  .muted { color:var(--muted); font-size:.85rem; margin-top:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ESP32 Light Control</h1>
+
+  <!-- ส่วนเชื่อมต่อบลูทูธ -->
+  <div class="card">
+    <div class="row">
+      <div><span class="dot" id="dot"></span><span id="status">ยังไม่ได้เชื่อมต่อ</span></div>
+      <button id="connectBtn">เชื่อมต่อ</button>
+    </div>
+    <div class="muted" id="warn" hidden>เบราว์เซอร์นี้ไม่รองรับ Web Bluetooth (ใช้ Chrome/Edge บน Android หรือคอมพิวเตอร์ หรือ Bluefy บน iPhone)</div>
+  </div>
+
+  <!-- ปุ่มสั่งหลอดไฟ กดครั้งเดียวสลับ เปิด/ปิด -->
+  <div class="card">
+    <button class="light" id="light1" disabled>หลอดที่ 1 (ขา 21): ปิด</button>
+    <button class="light" id="light2" disabled>หลอดที่ 2 (ขา 23): ปิด</button>
+  </div>
+</div>
+
+<script>
+/* ---------- ค่าคงที่ (ต้องตรงกับโค้ดฝั่ง ESP32) ---------- */
+const SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const CMD_UUID     = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const NAME_PREFIX  = "ESP32-Light";   // ชื่อ BLE ที่ ESP32 ประกาศ
+
+/* ---------- ตัวแปรเก็บสถานะ ---------- */
+let device = null;                    // อุปกรณ์บลูทูธที่เลือก
+let cmdChar = null;                   // ช่องสำหรับส่งคำสั่งไป ESP32
+const state = { 1: false, 2: false }; // สถานะหลอดแต่ละดวง (true = เปิด)
+const encoder = new TextEncoder();    // แปลงข้อความเป็นไบต์ก่อนส่ง
+const $ = id => document.getElementById(id);
+
+/* ---------- อัปเดตหน้าตาปุ่มหลอดไฟ ---------- */
+function drawLight(n) {
+  const btn = $("light" + n);
+  const pin = n === 1 ? 21 : 23;
+  btn.classList.toggle("on", state[n]);
+  btn.textContent = `หลอดที่ ${n} (ขา ${pin}): ${state[n] ? "เปิด" : "ปิด"}`;
+}
+
+/* ---------- อัปเดตส่วนแสดงสถานะการเชื่อมต่อ ---------- */
+function setUi(connected, text) {
+  $("dot").classList.toggle("on", connected);
+  $("status").textContent = text;
+  $("connectBtn").textContent = connected ? "ตัดการเชื่อมต่อ" : "เชื่อมต่อ";
+  $("light1").disabled = !connected;
+  $("light2").disabled = !connected;
+}
+
+/* ---------- ส่งคำสั่งไป ESP32 ---------- */
+async function send(text) {
+  if (!cmdChar) return;
+  await cmdChar.writeValue(encoder.encode(text));
+}
+
+/* ---------- กดปุ่มหลอดไฟ: สลับสถานะแล้วส่งคำสั่ง เช่น "L1:1" ---------- */
+async function toggleLight(n) {
+  const next = !state[n];
+  try {
+    await send(`L${n}:${next ? 1 : 0}`);
+    state[n] = next;               // อัปเดตสถานะหลังส่งสำเร็จเท่านั้น
+    drawLight(n);
+  } catch (e) {
+    alert("ส่งคำสั่งไม่สำเร็จ: " + e.message);
+  }
+}
+$("light1").addEventListener("click", () => toggleLight(1));
+$("light2").addEventListener("click", () => toggleLight(2));
+
+/* ---------- เชื่อมต่อบลูทูธ ---------- */
+async function connect() {
+  try {
+    // เปิดหน้าต่างให้เลือกอุปกรณ์ (ต้องเรียกจากการกดปุ่มของผู้ใช้เท่านั้น)
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: NAME_PREFIX }, { services: [SERVICE_UUID] }],
+      optionalServices: [SERVICE_UUID]
+    });
+
+    // ถ้าหลุดการเชื่อมต่อ ให้ปิดปุ่มและรีเซ็ตสถานะหลอดบนหน้าจอ
+    device.addEventListener("gattserverdisconnected", () => {
+      cmdChar = null;
+      setUi(false, "หลุดการเชื่อมต่อ กดเชื่อมต่อใหม่");
+    });
+
+    const server  = await device.gatt.connect();                    // เชื่อมต่อ
+    const service = await server.getPrimaryService(SERVICE_UUID);   // หาบริการ
+    cmdChar = await service.getCharacteristic(CMD_UUID);            // หาช่องรับคำสั่ง
+
+    // ตอนเชื่อมใหม่ ESP32 อาจยังเปิดหลอดค้างอยู่ จึงสั่งปิดทั้งสองดวงให้ตรงกับหน้าจอ
+    await send("L1:0"); await send("L2:0");
+    state[1] = false; state[2] = false;
+    drawLight(1); drawLight(2);
+
+    setUi(true, "เชื่อมต่อแล้ว: " + (device.name || "ESP32"));
+  } catch (e) {
+    setUi(false, "เชื่อมต่อไม่สำเร็จ: " + e.message);
+  }
+}
+
+/* ---------- ปุ่มเชื่อมต่อ / ตัดการเชื่อมต่อ ---------- */
+$("connectBtn").addEventListener("click", () => {
+  if (device && device.gatt.connected) device.gatt.disconnect();
+  else connect();
+});
+
+/* ---------- ตรวจว่าเบราว์เซอร์รองรับ Web Bluetooth ไหม ---------- */
+if (!("bluetooth" in navigator)) {
+  $("warn").hidden = false;
+  $("connectBtn").disabled = true;
+}
+</script>
+</body>
+</html>

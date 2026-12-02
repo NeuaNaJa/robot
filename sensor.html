@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>ESP32 Dust Test</title>
+<style>
+  /* ===== สี / ขนาด: แก้ที่นี่เพื่อเปลี่ยนหน้าตาทั้งหน้า ===== */
+  :root {
+    --bg: #12141a;      --card: #1c1f29;   --card2: #2b3040;
+    --text: #e8eaf0;    --muted: #8b90a0;  --accent: #4f9dff;
+    --ok: #3ecf8e;      --warn: #ffd84f;   --orange: #ff9f43;   --bad: #ff5d5d;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; padding:12px; background:var(--bg); color:var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 440px; margin: 0 auto; }
+  h1 { font-size:1.2rem; margin:6px 0 12px; }
+  h2 { font-size:1rem; margin:0 0 10px; color:var(--muted); font-weight:600; }
+  .card { background:var(--card); border-radius:var(--radius); padding:14px; margin-bottom:12px; }
+  .row  { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .muted { color:var(--muted); font-size:.85rem; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--bad); margin-right:6px; }
+  .dot.on { background:var(--ok); }
+  button { background:var(--accent); color:#fff; border:0; border-radius:12px; padding:12px 14px;
+           font-size:1rem; font-family:inherit; cursor:pointer; touch-action:manipulation; }
+  button.secondary { background:var(--card2); }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+
+  /* ===== ส่วนแสดงฝุ่น ===== */
+  .dust-value { font-size:3.4rem; font-weight:700; line-height:1; }
+  .dust-unit  { font-size:1rem; color:var(--muted); margin-left:6px; }
+  .dust-level { font-weight:600; margin-top:6px; }
+  .gauge { height:10px; background:var(--card2); border-radius:6px; margin-top:10px; overflow:hidden; }
+  .gauge > div { height:100%; width:0; background:var(--ok); transition: width .4s, background .4s; }
+  canvas#chart { width:100%; height:110px; display:block; margin-top:12px; background:var(--card2); border-radius:10px; }
+  .alert { display:none; background:var(--bad); color:#fff; border-radius:12px; padding:10px; margin-bottom:12px;
+           text-align:center; font-weight:700; }
+  .alert.show { display:block; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity:.55; } }
+
+  /* ===== สวิตช์เสียง ===== */
+  .switch { position:relative; width:54px; height:30px; flex:none; }
+  .switch input { opacity:0; width:100%; height:100%; margin:0; position:absolute; z-index:2; cursor:pointer; }
+  .switch span { position:absolute; inset:0; background:var(--card2); border-radius:15px; transition:.2s; }
+  .switch span::after { content:""; position:absolute; left:3px; top:3px; width:24px; height:24px; background:#fff;
+                        border-radius:50%; transition:.2s; }
+  .switch input:checked + span { background:var(--ok); }
+  .switch input:checked + span::after { transform:translateX(24px); }
+
+  .slider label { display:flex; justify-content:space-between; margin-bottom:6px; }
+  .slider b { color:var(--accent); }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  #log { font-family:ui-monospace,Consolas,monospace; font-size:.75rem; color:var(--muted);
+         max-height:100px; overflow-y:auto; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ESP32 Dust Test</h1>
+
+  <!-- ===== เชื่อมต่อบลูทูธ ===== -->
+  <div class="card">
+    <div class="row">
+      <div><span class="dot" id="dot"></span><span id="status">ยังไม่ได้เชื่อมต่อ</span></div>
+      <button id="connectBtn">เชื่อมต่อ</button>
+    </div>
+    <div class="muted" id="warn" hidden style="margin-top:8px">
+      เบราว์เซอร์นี้ไม่รองรับ Web Bluetooth (ใช้ Chrome/Edge บน Android หรือคอมพิวเตอร์ / Bluefy บน iPhone)
+    </div>
+    <div style="margin-top:10px"><button class="secondary" id="demoBtn">โหมดทดลอง (ไม่ต้องมีบอร์ด)</button></div>
+  </div>
+
+  <div class="alert" id="alert">⚠ ฝุ่นสูงผิดปกติ!</div>
+
+  <!-- ===== ค่าฝุ่น + กราฟ ===== -->
+  <div class="card">
+    <h2>ปริมาณฝุ่น (โดยประมาณ)</h2>
+    <div><span class="dust-value" id="dust">--</span><span class="dust-unit">µg/m³</span></div>
+    <div class="dust-level" id="level">-</div>
+    <div class="gauge"><div id="gaugeBar"></div></div>
+    <canvas id="chart"></canvas>
+    <div class="muted" style="margin-top:8px">
+      Vo: <span id="vo">-</span> mV · ค่าศูนย์: <span id="base">-</span> mV · เกณฑ์เตือน: <span id="thr">-</span> µg/m³
+    </div>
+    <div style="margin-top:10px"><button class="secondary" id="calBtn" disabled>ปรับศูนย์ (ตอนอากาศสะอาด)</button></div>
+  </div>
+
+  <!-- ===== เกณฑ์เตือน ===== -->
+  <div class="card slider">
+    <h2>เกณฑ์เตือนฝุ่นสูง</h2>
+    <label>ดังเมื่อฝุ่นถึง <b id="thrVal"></b></label>
+    <input type="range" id="thrSlider" disabled>
+    <div class="muted" style="margin-top:6px">ปล่อยนิ้วแล้วจึงส่งค่าไปบอร์ด และบอร์ดจะจำค่าไว้</div>
+  </div>
+
+  <!-- ===== ทดสอบ Buzzer ===== -->
+  <div class="card">
+    <div class="row">
+      <div><b>เสียงเตือน Buzzer</b><div class="muted">เปิดไว้ = ดังเมื่อฝุ่นเกินเกณฑ์</div></div>
+      <div class="row">
+        <button class="secondary" id="beepBtn" disabled>ทดสอบ</button>
+        <label class="switch"><input type="checkbox" id="sound" checked disabled><span></span></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="card"><h2>Log</h2><div id="log"></div></div>
+</div>
+
+<script>
+/* =====================================================================
+   ส่วนตั้งค่า: แก้ชื่อ / รหัส / ค่าต่างๆ ที่นี่ (ต้องตรงกับโค้ด ESP32)
+   ===================================================================== */
+const CONFIG = {
+  deviceNamePrefix: "ESP32-Dust",                                    // ชื่อ BLE ของบอร์ด
+  serviceUUID: "6e400201-b5a3-f393-e0a9-e50e24dcca9e",
+  cmdUUID:     "6e400202-b5a3-f393-e0a9-e50e24dcca9e",               // เว็บ -> ESP32
+  statusUUID:  "6e400203-b5a3-f393-e0a9-e50e24dcca9e",               // ESP32 -> เว็บ
+  gaugeMax: 300,                                                     // ค่าฝุ่นที่ทำให้แถบเต็ม (µg/m³)
+  chartPoints: 60,                                                   // จำนวนจุดในกราฟ (1 จุด = 1 วินาที)
+  thresholdSlider: { min: 20, max: 500, step: 10 },                  // ช่วงปรับเกณฑ์เตือน
+  // ระดับฝุ่น: เรียงจากต่ำไปสูง ถึงค่า max ไหนก็ใช้ป้ายและสีนั้น
+  dustLevels: [
+    { max: 35,       label: "ดี",                 color: "var(--ok)" },
+    { max: 75,       label: "ปานกลาง",            color: "var(--warn)" },
+    { max: 150,      label: "เริ่มมีผลต่อสุขภาพ",  color: "var(--orange)" },
+    { max: Infinity, label: "สูงมาก",             color: "var(--bad)" },
+  ],
+};
+
+/* =====================================================================
+   ส่วนโปรแกรม (ปกติไม่ต้องแก้)
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+let device = null, cmdChar = null, demoTimer = null, demoMode = false;
+let sending = false, queued = null;
+const history = [];                    // ค่าฝุ่นย้อนหลังสำหรับกราฟ
+let threshold = 150;                   // เกณฑ์เตือนล่าสุดที่ทราบ (ใช้วาดเส้นในกราฟ)
+let draggingThr = false;
+
+function log(m){ const b=$("log"); b.textContent += `[${new Date().toLocaleTimeString()}] ${m}\n`; b.scrollTop=b.scrollHeight; }
+
+/* ---------- เปิด/ปิดปุ่มตามสถานะเชื่อมต่อ ---------- */
+const controls = () => [$("thrSlider"), $("sound"), $("beepBtn"), $("calBtn")];
+function setUi(connected, text){
+  $("dot").classList.toggle("on", connected);
+  $("status").textContent = text;
+  $("connectBtn").textContent = connected ? "ตัดการเชื่อมต่อ" : "เชื่อมต่อ";
+  controls().forEach(el => el.disabled = !connected);
+}
+
+/* ---------- ส่งคำสั่งไป ESP32 (มีคิว กันส่งซ้อนกัน) ---------- */
+async function send(text){
+  if (demoMode) { log("(ทดลอง) ส่ง: " + text); handleDemoCmd(text); return; }
+  if (!cmdChar) return;
+  if (sending) { queued = text; return; }
+  sending = true;
+  try {
+    if (cmdChar.writeValueWithoutResponse) await cmdChar.writeValueWithoutResponse(enc.encode(text));
+    else await cmdChar.writeValue(enc.encode(text));
+    log("ส่ง: " + text);
+  } catch (e) { log("ส่งไม่สำเร็จ: " + e.message); }
+  sending = false;
+  if (queued) { const q = queued; queued = null; send(q); }
+}
+
+/* ---------- แสดงค่าฝุ่น ---------- */
+function showDust(d){
+  $("dust").textContent = d.toFixed(1);
+  const lv = CONFIG.dustLevels.find(l => d <= l.max);
+  $("level").textContent = lv.label;
+  $("level").style.color = lv.color;
+  $("gaugeBar").style.width = Math.min(100, d / CONFIG.gaugeMax * 100) + "%";
+  $("gaugeBar").style.background = lv.color;
+  history.push(d);
+  if (history.length > CONFIG.chartPoints) history.shift();
+  drawChart();
+}
+
+/* ---------- กราฟค่าฝุ่นย้อนหลัง ---------- */
+function drawChart(){
+  const c = $("chart"), dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  const maxY = Math.max(CONFIG.gaugeMax, threshold * 1.2, ...history);
+  const y = v => h - 6 - (v / maxY) * (h - 12);
+  // เส้นเกณฑ์เตือน (ประ)
+  g.strokeStyle = css.getPropertyValue("--bad").trim(); g.setLineDash([5, 4]); g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, y(threshold)); g.lineTo(w, y(threshold)); g.stroke(); g.setLineDash([]);
+  // เส้นกราฟ
+  if (history.length < 2) return;
+  g.strokeStyle = css.getPropertyValue("--accent").trim(); g.lineWidth = 2; g.beginPath();
+  history.forEach((v, i) => {
+    const x = (i / (CONFIG.chartPoints - 1)) * w;
+    i ? g.lineTo(x, y(v)) : g.moveTo(x, y(v));
+  });
+  g.stroke();
+}
+window.addEventListener("resize", drawChart);
+
+/* ---------- รับสถานะจาก ESP32  เช่น "d=35.2;v=950;a=0;s=1;t=150;b=900" ---------- */
+function onStatus(text){
+  const m = {};
+  text.split(";").forEach(p => { const i = p.indexOf("="); if (i > 0) m[p.slice(0, i).trim()] = p.slice(i + 1).trim(); });
+  if (m.t !== undefined) {
+    threshold = parseFloat(m.t);
+    $("thr").textContent = m.t;
+    if (!draggingThr) { $("thrSlider").value = m.t; $("thrVal").textContent = m.t + " µg/m³"; }
+  }
+  if (m.v !== undefined) $("vo").textContent = m.v;
+  if (m.b !== undefined) $("base").textContent = m.b;
+  if (m.s !== undefined) $("sound").checked = (m.s === "1");
+  if (m.a !== undefined) $("alert").classList.toggle("show", m.a === "1");
+  if (m.d !== undefined) showDust(parseFloat(m.d));
+}
+
+/* ---------- ปุ่มต่างๆ ---------- */
+$("sound").addEventListener("change", () => send("BUZ:" + ($("sound").checked ? 1 : 0)));
+$("beepBtn").addEventListener("click", () => send("BEEP"));
+$("calBtn").addEventListener("click", () => {
+  if (confirm("ทำตอนอากาศสะอาดและเซนเซอร์เปิดมาแล้วสัก 1 นาที ต้องการปรับศูนย์ตอนนี้หรือไม่?")) send("CAL");
+});
+const ts = $("thrSlider");
+ts.min = CONFIG.thresholdSlider.min; ts.max = CONFIG.thresholdSlider.max; ts.step = CONFIG.thresholdSlider.step; ts.value = threshold;
+$("thrVal").textContent = threshold + " µg/m³";
+ts.addEventListener("input", () => { draggingThr = true; $("thrVal").textContent = ts.value + " µg/m³"; });
+ts.addEventListener("change", () => { draggingThr = false; send("THR:" + ts.value); });
+
+/* ---------- เชื่อมต่อบลูทูธ ---------- */
+async function connect(){
+  try {
+    log("กำลังค้นหาอุปกรณ์...");
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: CONFIG.deviceNamePrefix }, { services: [CONFIG.serviceUUID] }],
+      optionalServices: [CONFIG.serviceUUID]
+    });
+    device.addEventListener("gattserverdisconnected", () => {
+      cmdChar = null;
+      setUi(false, "หลุดการเชื่อมต่อ กดเชื่อมต่อใหม่");
+      log("การเชื่อมต่อหลุด");
+    });
+    const server  = await device.gatt.connect();
+    const service = await server.getPrimaryService(CONFIG.serviceUUID);
+    cmdChar = await service.getCharacteristic(CONFIG.cmdUUID);
+
+    const st = await service.getCharacteristic(CONFIG.statusUUID);
+    await st.startNotifications();
+    st.addEventListener("characteristicvaluechanged", e => onStatus(dec.decode(e.target.value)));
+    try { onStatus(dec.decode(await st.readValue())); } catch (_) {}
+
+    setUi(true, "เชื่อมต่อแล้ว: " + (device.name || "ESP32"));
+    log("เชื่อมต่อสำเร็จ");
+  } catch (e) {
+    log("เชื่อมต่อไม่สำเร็จ: " + e.message);
+    setUi(false, "ยังไม่ได้เชื่อมต่อ");
+  }
+}
+$("connectBtn").addEventListener("click", () => {
+  if (demoMode) { stopDemo(); return; }
+  if (device && device.gatt.connected) device.gatt.disconnect();
+  else connect();
+});
+
+/* ---------- โหมดทดลอง (ดูหน้าตาโดยไม่ต้องมีบอร์ด) ---------- */
+let demoDust = 30, demoSound = 1, demoThr = 150;
+function demoTick(){
+  demoDust = Math.max(0, demoDust + (Math.random() - 0.42) * 25);
+  onStatus(`d=${demoDust.toFixed(1)};v=${Math.round(900 + demoDust * 5)};a=${demoDust >= demoThr ? 1 : 0};s=${demoSound};t=${demoThr};b=900`);
+}
+function handleDemoCmd(t){
+  if (t.startsWith("BUZ:")) demoSound = +t.slice(4);
+  if (t.startsWith("THR:")) demoThr = +t.slice(4);
+  demoTick();
+}
+function startDemo(){ demoMode = true; setUi(true, "โหมดทดลอง (ไม่ได้ต่อบอร์ดจริง)"); demoTick(); demoTimer = setInterval(demoTick, 1000); }
+function stopDemo(){ demoMode = false; clearInterval(demoTimer); setUi(false, "ยังไม่ได้เชื่อมต่อ"); $("alert").classList.remove("show"); }
+$("demoBtn").addEventListener("click", () => demoMode ? stopDemo() : startDemo());
+
+/* ---------- เริ่มต้น ---------- */
+if (!("bluetooth" in navigator)) { $("warn").hidden = false; $("connectBtn").disabled = true; }
+drawChart();
+</script>
+</body>
+</html>
